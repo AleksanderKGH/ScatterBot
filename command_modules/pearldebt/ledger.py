@@ -1,10 +1,21 @@
 #ledger.py
+import json
+import os
+
 import db
 from xp import get_user_stat
+
+FILE = "pearldebt.json"
 # ─────────────────────────────────────────
 # IO
 # ─────────────────────────────────────────
 def load_debt_data():
+    if not db.is_postgres_enabled():
+        if not os.path.exists(FILE):
+            return {"optout": [], "optin": {}}
+        with open(FILE, "r", encoding="utf-8") as file:
+            return json.load(file)
+
     with db.connect() as connection:
         optout = connection.execute(
             "select user_id from pearl_debt_optouts order by user_id"
@@ -19,6 +30,11 @@ def load_debt_data():
 
 
 def save_debt_data(data):
+    if not db.is_postgres_enabled():
+        with open(FILE, "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=2)
+        return
+
     with db.connect() as connection:
         with connection.transaction():
             connection.execute("delete from pearl_debt_optouts")
@@ -54,6 +70,15 @@ def is_user_opted_out(user_id: int, data: dict) -> bool:
 def add_pearls_owed(user_id: int, amount: int = 1):
     if amount <= 0:
         return
+    if not db.is_postgres_enabled():
+        data = load_debt_data()
+        uid = str(user_id)
+        if is_user_opted_out(user_id, data):
+            return
+        data.setdefault("optin", {})[uid] = data.get("optin", {}).get(uid, 0) + amount
+        save_debt_data(data)
+        return
+
     with db.connect() as connection:
         with connection.transaction():
             opted_out = connection.execute(
@@ -82,6 +107,15 @@ def add_pearls_owed(user_id: int, amount: int = 1):
 def reduce_pearls_owed(user_id: int, amount: int):
     if amount <= 0:
         return
+    if not db.is_postgres_enabled():
+        data = load_debt_data()
+        uid = str(user_id)
+        if uid not in data.get("optin", {}):
+            return
+        data["optin"][uid] = max(0, data["optin"][uid] - amount)
+        save_debt_data(data)
+        return
+
     with db.connect() as connection:
         connection.execute(
             """

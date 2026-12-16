@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+import os
 from typing import Optional, Tuple, Union
 
 import db
+
+XP_FILE = "xp.json"
 
 
 def _normalize_record(value: Union[dict, int, None]) -> dict:
@@ -20,6 +24,20 @@ def _normalize_record(value: Union[dict, int, None]) -> dict:
 
 
 def load_xp() -> dict[int, dict]:
+    if not db.is_postgres_enabled():
+        if not os.path.exists(XP_FILE):
+            return {}
+        try:
+            with open(XP_FILE, "r", encoding="utf-8") as file:
+                raw_data = json.load(file)
+            return {
+                int(user_id): _normalize_record(record)
+                for user_id, record in raw_data.items()
+            }
+        except (json.JSONDecodeError, ValueError):
+            print("Corrupt XP JSON; using empty data.")
+            return {}
+
     xp_data: dict[int, dict] = {}
     with db.connect() as connection:
         rows = connection.execute(
@@ -39,6 +57,15 @@ def load_xp() -> dict[int, dict]:
 
 
 def save_xp(xp_data: dict) -> None:
+    if not db.is_postgres_enabled():
+        with open(XP_FILE, "w", encoding="utf-8") as file:
+            json.dump(
+                {str(user_id): _normalize_record(record) for user_id, record in xp_data.items()},
+                file,
+                indent=2,
+            )
+        return
+
     with db.connect() as connection:
         with connection.transaction():
             connection.execute("delete from user_xp")
@@ -70,6 +97,9 @@ def save_xp(xp_data: dict) -> None:
 
 
 def get_user_xp(user_id: int) -> int:
+    if not db.is_postgres_enabled():
+        return _normalize_record(load_xp().get(user_id))["xp"]
+
     with db.connect() as connection:
         row = connection.execute(
             "select xp from user_xp where user_id = %s",
@@ -79,6 +109,14 @@ def get_user_xp(user_id: int) -> int:
 
 
 def add_xp(user_id: int, amount: int = 1) -> int:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        record = _normalize_record(xp_data.get(user_id))
+        record["xp"] = max(0, record["xp"] + amount)
+        xp_data[user_id] = record
+        save_xp(xp_data)
+        return record["xp"]
+
     with db.connect() as connection:
         with connection.transaction():
             connection.execute(
@@ -102,6 +140,13 @@ def subtract_xp(user_id: int, amount: int = 1) -> int:
 
 
 def get_leaderboard(limit: int = 10) -> list[tuple[int, int]]:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        return sorted(
+            ((user_id, record["xp"]) for user_id, record in xp_data.items()),
+            key=lambda item: (-item[1], item[0]),
+        )[:limit]
+
     with db.connect() as connection:
         rows = connection.execute(
             """
@@ -115,6 +160,15 @@ def get_leaderboard(limit: int = 10) -> list[tuple[int, int]]:
 
 
 def get_public_leaderboard(limit: int = 10) -> list[tuple[int, int]]:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        visible_users = [
+            (user_id, record["xp"])
+            for user_id, record in xp_data.items()
+            if record["stats"].get("incognito", 0) != 1
+        ]
+        return sorted(visible_users, key=lambda item: (-item[1], item[0]))[:limit]
+
     with db.connect() as connection:
         rows = connection.execute(
             """
@@ -133,6 +187,18 @@ def get_public_leaderboard(limit: int = 10) -> list[tuple[int, int]]:
 
 
 def get_user_rank(user_id: int) -> Tuple[Optional[int], int]:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        current_xp = _normalize_record(xp_data.get(user_id))["xp"]
+        if current_xp == 0:
+            return None, 0
+        ranked_users = sorted(
+            ((uid, record["xp"]) for uid, record in xp_data.items()),
+            key=lambda item: (-item[1], item[0]),
+        )
+        rank = next(index for index, (uid, _) in enumerate(ranked_users, start=1) if uid == user_id)
+        return rank, current_xp
+
     with db.connect() as connection:
         current = connection.execute(
             "select xp from user_xp where user_id = %s",
@@ -151,6 +217,12 @@ def get_user_rank(user_id: int) -> Tuple[Optional[int], int]:
 
 
 def get_user_summary(user_id: int) -> tuple[Optional[int], int, dict[str, int]]:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        record = _normalize_record(xp_data.get(user_id))
+        rank, user_xp = get_user_rank(user_id)
+        return rank, user_xp, record["stats"]
+
     with db.connect() as connection:
         rows = connection.execute(
             """
@@ -183,6 +255,10 @@ def get_user_summary(user_id: int) -> tuple[Optional[int], int, dict[str, int]]:
 
 
 def get_user_stat(user_id: int, stat_key: str) -> int:
+    if not db.is_postgres_enabled():
+        record = _normalize_record(load_xp().get(user_id))
+        return int(record["stats"].get(stat_key, 0) or 0)
+
     with db.connect() as connection:
         row = connection.execute(
             "select stat_value from user_stats where user_id = %s and stat_key = %s",
@@ -192,6 +268,15 @@ def get_user_stat(user_id: int, stat_key: str) -> int:
 
 
 def add_stat(user_id: int, stat_key: str, amount: int = 1) -> int:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        record = _normalize_record(xp_data.get(user_id))
+        updated = max(0, int(record["stats"].get(stat_key, 0) or 0) + amount)
+        record["stats"][stat_key] = updated
+        xp_data[user_id] = record
+        save_xp(xp_data)
+        return updated
+
     with db.connect() as connection:
         with connection.transaction():
             connection.execute(
@@ -214,6 +299,14 @@ def add_stat(user_id: int, stat_key: str, amount: int = 1) -> int:
 
 
 def set_stat(user_id: int, stat_key: str, value: int) -> int:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        record = _normalize_record(xp_data.get(user_id))
+        record["stats"][stat_key] = int(value)
+        xp_data[user_id] = record
+        save_xp(xp_data)
+        return int(value)
+
     with db.connect() as connection:
         with connection.transaction():
             connection.execute(
@@ -233,6 +326,18 @@ def set_stat(user_id: int, stat_key: str, value: int) -> int:
 
 
 def set_stats_bulk(stats_by_user: dict) -> None:
+    if not db.is_postgres_enabled():
+        xp_data = load_xp()
+        for raw_user_id, stats in stats_by_user.items():
+            user_id = int(raw_user_id)
+            record = _normalize_record(xp_data.get(user_id))
+            record["stats"].update(
+                {str(stat_key): int(value) for stat_key, value in stats.items()}
+            )
+            xp_data[user_id] = record
+        save_xp(xp_data)
+        return
+
     with db.connect() as connection:
         with connection.transaction():
             for raw_user_id, stats in stats_by_user.items():

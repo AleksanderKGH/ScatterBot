@@ -12,6 +12,13 @@ from dotenv import load_dotenv
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
+def is_postgres_enabled() -> bool:
+    backend = os.getenv("STORAGE_BACKEND", "postgres").strip().lower()
+    if backend not in {"postgres", "json"}:
+        raise RuntimeError("STORAGE_BACKEND must be either 'postgres' or 'json'")
+    return backend == "postgres"
+
+
 def get_database_url() -> str:
     load_dotenv(dotenv_path=Path(__file__).parent / ".env")
     database_url = os.getenv("DATABASE_URL")

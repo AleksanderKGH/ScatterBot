@@ -50,6 +50,7 @@ GUILD_ID=123456789012345678
 RESIDENT_ROLE_ID=123456789012345678
 PEARL_ROLE_ID=123456789012345678
 VILLAGES=Dogville,An Bread Capital,Wheat Street,Kitsune Ville,Yeastopia,Rosemary Road,Samurai Village,Little Lamb Loaves,Croissant Creek,Honey Wheat Hollow
+STORAGE_BACKEND=postgres
 DATABASE_URL=postgresql://scatterbot:your-password@127.0.0.1:55435/scatterbot
 DATABASE_STARTUP_DELAY_SECONDS=0
 SUPABASE_DB_POOLER_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
@@ -58,6 +59,7 @@ SUPABASE_DB_POOLER_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<reg
 Notes:
 - `VILLAGES` is optional. If omitted, built-in defaults are used.
 - `DATABASE_URL` is required for bot state and migrations. For DigitalOcean, use the PostgreSQL connection string from its control panel, including its TLS query options.
+- `STORAGE_BACKEND` accepts `postgres` or `json` and defaults to `postgres`. Set it to `json` for a local file-backed run that does not connect to a database; set it to `postgres` on PebbleHost.
 - `DATABASE_STARTUP_DELAY_SECONDS` is optional and defaults to `0`; set it to `5` in PebbleHost's environment variables if its support requires a startup wait before database connections.
 - For local Compose, the `DATABASE_URL` port must match `POSTGRES_PORT` in `db.env` (default `5432`). `POSTGRES_PASSWORD` and `POSTGRES_PORT` belong in `db.env`, not the bot's `.env`.
 - `SUPABASE_DB_POOLER_URL` is optional for the read-only dashboard mirror; `SUPABASE_DB_URL` is an alternative.
@@ -86,6 +88,8 @@ Use this Compose database for local development. The bot now reads and writes du
 
 Use the explicit `--env-file db.env` option for Compose commands. It keeps Compose from parsing the bot's `.env`, which may contain settings intended only for the Python process.
 
+To run locally without PostgreSQL, set `STORAGE_BACKEND=json` in `.env` and restart the bot. Points, XP, pearl debt, and reset metadata then use their JSON files, and startup skips the outbound-IP check, delay, migrations, and database connection. Set `STORAGE_BACKEND=postgres` to use the local Compose database instead.
+
 ### Backfill JSON State
 
 The backfill command validates and summarizes the local JSON files by default. It does not write to PostgreSQL unless `--apply` is passed. Town layouts remain JSON files and are excluded from PostgreSQL.
@@ -110,7 +114,7 @@ python scripts\migrate_json_to_postgres.py --root "C:\path\to\production-data" -
 
 Review the report before `--apply`. The importer runs schema migrations and imports the current state and anonymous historical snapshots. Keep the bot paused until it completes and the counts have been checked.
 
-For runtime, set `DATABASE_URL` in PebbleHost's server environment/startup variables to the same DigitalOcean connection string and set `DATABASE_STARTUP_DELAY_SECONDS=5`, then deploy this version of the bot. Startup applies pending migrations and refuses to continue unless the initial backfill marker exists. Add PebbleHost's stable outbound IPv4 address to the DigitalOcean database's trusted sources, and confirm PebbleHost permits outbound TCP to the database port. If PebbleHost cannot provide a stable egress IP, contact its support before opening database access broadly. DigitalOcean's default `sslmode=require` encrypts traffic; use `verify-full` with the appropriate CA configuration when available.
+For runtime, set `STORAGE_BACKEND=postgres` and `DATABASE_URL` in PebbleHost's server environment/startup variables to the DigitalOcean connection string, and set `DATABASE_STARTUP_DELAY_SECONDS=5`, then deploy this version of the bot. Startup applies pending migrations and refuses to continue unless the initial backfill marker exists. Add PebbleHost's stable outbound IPv4 address to the DigitalOcean database's trusted sources, and confirm PebbleHost permits outbound TCP to the database port. If PebbleHost cannot provide a stable egress IP, contact its support before opening database access broadly. DigitalOcean's default `sslmode=require` encrypts traffic; use `verify-full` with the appropriate CA configuration when available.
 
 DigitalOcean guidance: [connection details and TLS](https://docs.digitalocean.com/products/databases/postgresql/how-to/connect/) and [trusted sources/firewalls](https://docs.digitalocean.com/products/databases/postgresql/how-to/secure/).
 

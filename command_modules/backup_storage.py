@@ -96,6 +96,8 @@ def _anonymize_backup_data(data: dict) -> dict[str, list[dict]]:
 
 
 def _upsert_backup_to_db(snapshot_date: str, data: dict, source: str = "discord-bot") -> None:
+    if not db.is_postgres_enabled():
+        return
     dsn = _get_db_dsn()
     if not dsn:
         return
@@ -157,10 +159,11 @@ def backup_points(data, backup_dir: str = "backups") -> None:
         rejected_display = ", ".join(sorted(set(rejected_keys)))
         print(f"⚠️ Rejected non-canonical backup villages for {date_key}: {rejected_display}")
 
-    db.upsert_backup_snapshot(
-        date_key,
-        _anonymize_backup_data(cleaned_data),
-    )
+    if db.is_postgres_enabled():
+        db.upsert_backup_snapshot(
+            date_key,
+            _anonymize_backup_data(cleaned_data),
+        )
 
     with open(path, "w", encoding="utf-8") as file:
         json.dump(cleaned_data, file, indent=2)

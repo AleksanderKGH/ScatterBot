@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
 from datetime import date
 from typing import Any
 
+from config import DATA_FILE
 import db
 
 
@@ -11,6 +14,19 @@ class DuplicatePointError(ValueError):
 
 
 def load_data() -> dict[str, list[dict[str, Any]]]:
+    if not db.is_postgres_enabled():
+        if not os.path.exists(DATA_FILE):
+            return {}
+        with open(DATA_FILE, "r", encoding="utf-8") as file:
+            raw_data = json.load(file)
+        return {
+            village: [
+                {**_normalize_point(point), "_point_id": f"{village}:{index}"}
+                for index, point in enumerate(points)
+            ]
+            for village, points in raw_data.items()
+        }
+
     with db.connect() as connection:
         villages = connection.execute(
             "select name from villages order by name"
@@ -38,6 +54,24 @@ def load_data() -> dict[str, list[dict[str, Any]]]:
 
 
 def save_data(data: dict[str, list[Any]]) -> None:
+    if not db.is_postgres_enabled():
+        serialized = {}
+        for village, points in data.items():
+            serialized[village] = []
+            for raw_point in points:
+                point = _normalize_point(raw_point)
+                stored_point = {
+                    "x": point["x"],
+                    "y": point["y"],
+                    "color": point["color"],
+                }
+                if point.get("user_id") is not None:
+                    stored_point["user_id"] = point["user_id"]
+                serialized[village].append(stored_point)
+        with open(DATA_FILE, "w", encoding="utf-8") as file:
+            json.dump(serialized, file, indent=2)
+        return
+
     with db.connect() as connection:
         with connection.transaction():
             if data:
@@ -122,6 +156,36 @@ def add_point_and_award(
 ) -> tuple[int, int, int, int, bool]:
     normalized = _normalize_point(point)
     color = normalized["color"]
+    if not db.is_postgres_enabled():
+        from xp import add_stat, add_xp, get_user_stat, get_user_xp
+
+        current_data = load_data()
+        village_points = current_data.setdefault(village, [])
+        if any(
+            (
+                existing_point := _normalize_point(existing)
+            )["x"] == normalized["x"]
+            and existing_point["y"] == normalized["y"]
+            and existing_point["color"] == color
+            for existing in village_points
+        ):
+            raise DuplicatePointError("That point already exists in this village")
+
+        old_xp = get_user_xp(user_id)
+        old_color_count = get_user_stat(user_id, f"color_{color}")
+        is_incognito = get_user_stat(user_id, "incognito") == 1
+        village_points.append(
+            {
+                **normalized,
+                "user_id": user_id,
+                "_point_id": f"{village}:{len(village_points)}",
+            }
+        )
+        save_data(current_data)
+        new_xp = add_xp(user_id, 1)
+        new_color_count = add_stat(user_id, f"color_{color}", 1)
+        return old_xp, new_xp, old_color_count, new_color_count, is_incognito
+
     with db.connect() as connection:
         with connection.transaction():
             connection.execute(
@@ -182,7 +246,29 @@ def add_point_and_award(
     return old_xp, new_xp, old_color_count, new_color_count, is_incognito
 
 
-def remove_point_and_adjust_xp(point_id: int) -> tuple[dict[str, Any], int | None] | None:
+def remove_point_and_adjust_xp(point_id: int | str) -> tuple[dict[str, Any], int | None] | None:
+    if not db.is_postgres_enabled():
+        from xp import add_stat, subtract_xp
+
+        try:
+            village, raw_index = str(point_id).rsplit(":", 1)
+            point_index = int(raw_index)
+        except ValueError:
+            return None
+        current_data = load_data()
+        village_points = current_data.get(village, [])
+        if point_index < 0 or point_index >= len(village_points):
+            return None
+        removed_point = _normalize_point(village_points.pop(point_index))
+        save_data(current_data)
+        user_id = removed_point.get("user_id")
+        new_xp = None
+        if user_id is not None:
+            new_xp = subtract_xp(user_id, 1)
+            add_stat(user_id, "points_added", -1)
+            add_stat(user_id, f"color_{removed_point['color']}", -1)
+        return removed_point, new_xp
+
     with db.connect() as connection:
         with connection.transaction():
             point_reference = connection.execute(
