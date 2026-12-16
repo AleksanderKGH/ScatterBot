@@ -1,4 +1,6 @@
 import importlib
+import os
+import time
 import discord
 from datetime import datetime
 from discord.ext import tasks
@@ -11,6 +13,10 @@ ip = urllib.request.urlopen('https://ipify.org').read().decode('utf8')
 print(f'Outbound IP: {ip}')
 
 
+database_startup_delay = float(os.getenv("DATABASE_STARTUP_DELAY_SECONDS", "0"))
+if database_startup_delay > 0:
+    print(f"Waiting {database_startup_delay:g} seconds before connecting to PostgreSQL")
+    time.sleep(database_startup_delay)
 
 db.apply_migrations()
 db.require_initial_backfill()
