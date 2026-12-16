@@ -5,6 +5,10 @@ from discord.ext import tasks
 import db
 from config import TOKEN, LOG_CHANNEL_ID, GUILD_ID, PLOT_CHANNEL_ID, POINT_CHANNEL_ID
 from command_modules.pearldebt.ledger import snapshot_pearldebt_before_reset
+# sanity check for database connection and migrations
+import urllib.request
+print("Outbound IP:", urllib.request.urlopen("https://ipify.org").read().decode("utf8"))
+
 
 db.apply_migrations()
 db.require_initial_backfill()
