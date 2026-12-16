@@ -1,15 +1,11 @@
-import os
-import json
-from typing import Tuple, Optional, Union
+from __future__ import annotations
 
-XP_FILE = "xp.json"
+from typing import Optional, Tuple, Union
+
+import db
 
 
 def _normalize_record(value: Union[dict, int, None]) -> dict:
-    """
-    Normalize a stored user record into the new schema:
-    {"xp": int, "stats": {str: int}}
-    """
     if value is None:
         return {"xp": 0, "stats": {}}
     if isinstance(value, int):
@@ -22,115 +18,258 @@ def _normalize_record(value: Union[dict, int, None]) -> dict:
         return {"xp": int(xp_value or 0), "stats": stats_value}
     return {"xp": 0, "stats": {}}
 
-def load_xp():
-    """Load XP data from xp.json. Returns dict of {user_id: record}"""
-    if not os.path.exists(XP_FILE):
-        return {}
-    try:
-        with open(XP_FILE, "r") as f:
-            data = json.load(f)
-            # Convert string keys to int for consistency
-            return {int(k): _normalize_record(v) for k, v in data.items()}
-    except (json.JSONDecodeError, ValueError):
-        print("⚠️ Corrupt XP JSON — resetting to empty.")
-        return {}
 
-def save_xp(xp_data):
-    """Save XP data to xp.json"""
-    with open(XP_FILE, "w") as f:
-        json.dump(xp_data, f, indent=2)
+def load_xp() -> dict[int, dict]:
+    xp_data: dict[int, dict] = {}
+    with db.connect() as connection:
+        rows = connection.execute(
+            """
+            select user_xp.user_id, user_xp.xp, user_stats.stat_key, user_stats.stat_value
+            from user_xp
+            left join user_stats on user_stats.user_id = user_xp.user_id
+            order by user_xp.user_id, user_stats.stat_key
+            """
+        ).fetchall()
+
+    for user_id, total_xp, stat_key, stat_value in rows:
+        record = xp_data.setdefault(user_id, {"xp": total_xp, "stats": {}})
+        if stat_key is not None:
+            record["stats"][stat_key] = stat_value
+    return xp_data
 
 
-def _get_or_create_record(xp_data: dict, user_id: int) -> dict:
-    record = _normalize_record(xp_data.get(user_id))
-    xp_data[user_id] = record
-    return record
+def save_xp(xp_data: dict) -> None:
+    with db.connect() as connection:
+        with connection.transaction():
+            connection.execute("delete from user_xp")
+            records = []
+            stats = []
+            for raw_user_id, raw_record in xp_data.items():
+                user_id = int(raw_user_id)
+                record = _normalize_record(raw_record)
+                records.append((user_id, max(0, record["xp"])))
+                stats.extend(
+                    (user_id, str(stat_key), int(stat_value or 0))
+                    for stat_key, stat_value in record["stats"].items()
+                )
+            if records:
+                with connection.cursor() as cursor:
+                    cursor.executemany(
+                        "insert into user_xp (user_id, xp) values (%s, %s)",
+                        records,
+                    )
+            if stats:
+                with connection.cursor() as cursor:
+                    cursor.executemany(
+                        """
+                        insert into user_stats (user_id, stat_key, stat_value)
+                        values (%s, %s, %s)
+                        """,
+                        stats,
+                    )
+
 
 def get_user_xp(user_id: int) -> int:
-    """Get a specific user's XP total"""
-    xp_data = load_xp()
-    record = _normalize_record(xp_data.get(user_id))
-    return record["xp"]
+    with db.connect() as connection:
+        row = connection.execute(
+            "select xp from user_xp where user_id = %s",
+            (user_id,),
+        ).fetchone()
+    return row[0] if row else 0
 
-def add_xp(user_id: int, amount: int = 1):
-    """Add XP to a user (floor at 0)"""
-    xp_data = load_xp()
-    record = _get_or_create_record(xp_data, user_id)
-    current = record["xp"]
-    new_total = max(0, current + amount)  # Floor at 0
-    record["xp"] = new_total
-    save_xp(xp_data)
-    return new_total
 
-def subtract_xp(user_id: int, amount: int = 1):
-    """Subtract XP from a user (convenience wrapper)"""
+def add_xp(user_id: int, amount: int = 1) -> int:
+    with db.connect() as connection:
+        with connection.transaction():
+            connection.execute(
+                "insert into user_xp (user_id) values (%s) on conflict do nothing",
+                (user_id,),
+            )
+            current = connection.execute(
+                "select xp from user_xp where user_id = %s for update",
+                (user_id,),
+            ).fetchone()[0]
+            updated = max(0, current + amount)
+            connection.execute(
+                "update user_xp set xp = %s where user_id = %s",
+                (updated, user_id),
+            )
+    return updated
+
+
+def subtract_xp(user_id: int, amount: int = 1) -> int:
     return add_xp(user_id, -amount)
 
-def get_leaderboard(limit: int = 10):
-    """Get top XP earners. Returns list of (user_id, xp) tuples"""
-    xp_data = load_xp()
-    sorted_users = sorted(
-        xp_data.items(),
-        key=lambda x: _normalize_record(x[1])["xp"],
-        reverse=True
-    )
-    return [(user_id, _normalize_record(record)["xp"]) for user_id, record in sorted_users[:limit]]
+
+def get_leaderboard(limit: int = 10) -> list[tuple[int, int]]:
+    with db.connect() as connection:
+        rows = connection.execute(
+            """
+            select user_id, xp from user_xp
+            order by xp desc, user_id
+            limit %s
+            """,
+            (limit,),
+        ).fetchall()
+    return rows
+
+
+def get_public_leaderboard(limit: int = 10) -> list[tuple[int, int]]:
+    with db.connect() as connection:
+        rows = connection.execute(
+            """
+            select user_xp.user_id, user_xp.xp
+            from user_xp
+            left join user_stats incognito
+                on incognito.user_id = user_xp.user_id
+                and incognito.stat_key = 'incognito'
+            where coalesce(incognito.stat_value, 0) <> 1
+            order by user_xp.xp desc, user_xp.user_id
+            limit %s
+            """,
+            (limit,),
+        ).fetchall()
+    return rows
+
 
 def get_user_rank(user_id: int) -> Tuple[Optional[int], int]:
-    """
-    Get user's rank and total XP.
-    Returns (rank, xp) where rank is 1-indexed.
-    Returns (None, 0) if user has no XP.
-    """
-    xp_data = load_xp()
-    record = _normalize_record(xp_data.get(user_id))
-    if user_id not in xp_data or record["xp"] == 0:
-        return (None, 0)
-    
-    sorted_users = sorted(
-        xp_data.items(),
-        key=lambda x: _normalize_record(x[1])["xp"],
-        reverse=True
-    )
-    for rank, (uid, user_record) in enumerate(sorted_users, start=1):
-        if uid == user_id:
-            return (rank, _normalize_record(user_record)["xp"])
-    
-    return (None, 0)
+    with db.connect() as connection:
+        current = connection.execute(
+            "select xp from user_xp where user_id = %s",
+            (user_id,),
+        ).fetchone()
+        if not current or current[0] == 0:
+            return None, 0
+        rank = connection.execute(
+            """
+            select count(*) + 1 from user_xp
+            where xp > %s or (xp = %s and user_id < %s)
+            """,
+            (current[0], current[0], user_id),
+        ).fetchone()[0]
+    return rank, current[0]
+
+
+def get_user_summary(user_id: int) -> tuple[Optional[int], int, dict[str, int]]:
+    with db.connect() as connection:
+        rows = connection.execute(
+            """
+            with ranked_users as (
+                select
+                    user_id,
+                    xp,
+                    row_number() over (order by xp desc, user_id) as rank
+                from user_xp
+                where xp > 0
+            )
+            select ranked_users.xp, ranked_users.rank,
+                   user_stats.stat_key, user_stats.stat_value
+            from (select %s::bigint as user_id) requested
+            left join ranked_users using (user_id)
+            left join user_stats using (user_id)
+            order by user_stats.stat_key
+            """,
+            (user_id,),
+        ).fetchall()
+
+    user_xp = rows[0][0] or 0
+    rank = rows[0][1]
+    stats = {
+        stat_key: stat_value
+        for _, _, stat_key, stat_value in rows
+        if stat_key is not None
+    }
+    return rank, user_xp, stats
 
 
 def get_user_stat(user_id: int, stat_key: str) -> int:
-    """Get a specific stat value for a user."""
-    xp_data = load_xp()
-    record = _normalize_record(xp_data.get(user_id))
-    return int(record["stats"].get(stat_key, 0) or 0)
+    with db.connect() as connection:
+        row = connection.execute(
+            "select stat_value from user_stats where user_id = %s and stat_key = %s",
+            (user_id, stat_key),
+        ).fetchone()
+    return row[0] if row else 0
 
 
 def add_stat(user_id: int, stat_key: str, amount: int = 1) -> int:
-    """Increment a stat for a user (floored at 0). Returns new total."""
-    xp_data = load_xp()
-    record = _get_or_create_record(xp_data, user_id)
-    current = int(record["stats"].get(stat_key, 0) or 0)
-    new_total = max(0, current + amount)
-    record["stats"][stat_key] = new_total
-    save_xp(xp_data)
-    return new_total
+    with db.connect() as connection:
+        with connection.transaction():
+            connection.execute(
+                "insert into user_xp (user_id) values (%s) on conflict do nothing",
+                (user_id,),
+            )
+            updated = connection.execute(
+                """
+                insert into user_stats (user_id, stat_key, stat_value)
+                values (%s, %s, greatest(0, %s))
+                on conflict (user_id, stat_key)
+                do update set stat_value = greatest(
+                    0, user_stats.stat_value + %s
+                )
+                returning stat_value
+                """,
+                (user_id, stat_key, amount, amount),
+            ).fetchone()[0]
+    return updated
 
 
 def set_stat(user_id: int, stat_key: str, value: int) -> int:
-    """Set a stat for a user. Returns stored value."""
-    xp_data = load_xp()
-    record = _get_or_create_record(xp_data, user_id)
-    record["stats"][stat_key] = int(value)
-    save_xp(xp_data)
-    return record["stats"][stat_key]
+    with db.connect() as connection:
+        with connection.transaction():
+            connection.execute(
+                "insert into user_xp (user_id) values (%s) on conflict do nothing",
+                (user_id,),
+            )
+            connection.execute(
+                """
+                insert into user_stats (user_id, stat_key, stat_value)
+                values (%s, %s, %s)
+                on conflict (user_id, stat_key)
+                do update set stat_value = excluded.stat_value
+                """,
+                (user_id, stat_key, int(value)),
+            )
+    return int(value)
 
 
 def set_stats_bulk(stats_by_user: dict) -> None:
-    """Set multiple stats for multiple users in one write."""
-    xp_data = load_xp()
-    for user_id, stats in stats_by_user.items():
-        record = _get_or_create_record(xp_data, int(user_id))
-        for stat_key, value in stats.items():
-            record["stats"][stat_key] = int(value)
-    save_xp(xp_data)
+    with db.connect() as connection:
+        with connection.transaction():
+            for raw_user_id, stats in stats_by_user.items():
+                user_id = int(raw_user_id)
+                connection.execute(
+                    "insert into user_xp (user_id) values (%s) on conflict do nothing",
+                    (user_id,),
+                )
+                rows = [
+                    (user_id, str(stat_key), int(value))
+                    for stat_key, value in stats.items()
+                ]
+                if rows:
+                    with connection.cursor() as cursor:
+                        cursor.executemany(
+                            """
+                            insert into user_stats (user_id, stat_key, stat_value)
+                            values (%s, %s, %s)
+                            on conflict (user_id, stat_key)
+                            do update set stat_value = excluded.stat_value
+                            """,
+                            rows,
+                        )
+
+
+__all__ = [
+    "load_xp",
+    "save_xp",
+    "get_user_xp",
+    "add_xp",
+    "subtract_xp",
+    "get_leaderboard",
+    "get_public_leaderboard",
+    "get_user_rank",
+    "get_user_summary",
+    "get_user_stat",
+    "add_stat",
+    "set_stat",
+    "set_stats_bulk",
+]

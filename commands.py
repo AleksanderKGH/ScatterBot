@@ -4,7 +4,7 @@ import discord
 from discord import app_commands, Interaction
 import io, os
 import config
-from data import load_data, save_data
+from data import clear_points_and_award_goats, load_data, save_data
 from utils import log_action, require_channel, create_point, get_point_data, get_top_contributors, get_point_user
 from views import ConfirmClearView
 import xp
@@ -207,7 +207,7 @@ async def send_milestone_message(client, user_id: int, milestone_type: str, valu
     )
 
 
-def clear_all_points():
+def clear_all_points(reset_date: str | None = None):
     global data
     current_data, goats, daily_stats = services_module.clear_all_points(
         load_data_fn=load_data,
@@ -215,6 +215,8 @@ def clear_all_points():
         backup_points_fn=backup_points,
         get_point_user_fn=get_point_user,
         xp_module=xp,
+        clear_points_fn=clear_points_and_award_goats,
+        reset_date=reset_date,
     )
     data = current_data
     return current_data, goats, daily_stats

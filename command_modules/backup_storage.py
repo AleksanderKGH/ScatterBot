@@ -6,6 +6,8 @@ import os
 
 import psycopg
 
+import db
+
 
 CANONICAL_VILLAGES = {
     "Dogville",
@@ -29,7 +31,6 @@ def _get_db_dsn() -> str | None:
     return (
         os.getenv("SUPABASE_DB_POOLER_URL")
         or os.getenv("SUPABASE_DB_URL")
-        or os.getenv("DATABASE_URL")
     )
 
 
@@ -73,7 +74,16 @@ def _sanitize_backup_data(data: dict) -> tuple[dict[str, list], list[str]]:
 
         if village_key not in cleaned:
             cleaned[village_key] = []
-        cleaned[village_key].extend(points)
+        cleaned[village_key].extend(
+            {
+                key: value
+                for key, value in point.items()
+                if key != "_point_id"
+            }
+            if isinstance(point, dict)
+            else point
+            for point in points
+        )
 
     return cleaned, rejected_keys
 
@@ -147,10 +157,15 @@ def backup_points(data, backup_dir: str = "backups") -> None:
         rejected_display = ", ".join(sorted(set(rejected_keys)))
         print(f"⚠️ Rejected non-canonical backup villages for {date_key}: {rejected_display}")
 
+    db.upsert_backup_snapshot(
+        date_key,
+        _anonymize_backup_data(cleaned_data),
+    )
+
     with open(path, "w", encoding="utf-8") as file:
         json.dump(cleaned_data, file, indent=2)
 
-    # Keep local JSON as source-of-truth while mirroring to Supabase for dashboard reads.
+    # Keep a local copy and optionally mirror anonymous snapshots to Supabase.
     try:
         _upsert_backup_to_db(date_key, cleaned_data)
     except Exception as exc:

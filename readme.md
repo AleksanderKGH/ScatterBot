@@ -15,7 +15,8 @@ A Discord bot for collecting, managing, and visualizing village map data with sc
 
 - Slash commands for point submission, plotting, and village summaries.
 - Daily reset cycle with optional reset announcements and GOAT stat callouts.
-- JSON-based persistence for points, XP, backups, and town layouts.
+- PostgreSQL-backed points, XP/stats, pearl debt, reset state, and anonymous historical snapshots.
+- File-based town layouts and local JSON backup copies.
 - Optional Supabase Postgres mirror for read-only backup dashboards.
 - Town rendering and chunk-based town editing workflows.
 - Role/channel guards for sensitive/admin operations.
@@ -49,13 +50,16 @@ GUILD_ID=123456789012345678
 RESIDENT_ROLE_ID=123456789012345678
 PEARL_ROLE_ID=123456789012345678
 VILLAGES=Dogville,An Bread Capital,Wheat Street,Kitsune Ville,Yeastopia,Rosemary Road,Samurai Village,Little Lamb Loaves,Croissant Creek,Honey Wheat Hollow
+DATABASE_URL=postgresql://scatterbot:your-password@127.0.0.1:55435/scatterbot
 SUPABASE_DB_POOLER_URL=postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres
 ```
 
 Notes:
 - `VILLAGES` is optional. If omitted, built-in defaults are used.
-- `SUPABASE_DB_POOLER_URL` is optional, but required for backup mirroring/import to Supabase.
-- Never commit `.env`.
+- `DATABASE_URL` is required for bot state and migrations. For DigitalOcean, use the PostgreSQL connection string from its control panel, including its TLS query options.
+- For local Compose, the `DATABASE_URL` port must match `POSTGRES_PORT` in `db.env` (default `5432`). `POSTGRES_PASSWORD` and `POSTGRES_PORT` belong in `db.env`, not the bot's `.env`.
+- `SUPABASE_DB_POOLER_URL` is optional for the read-only dashboard mirror; `SUPABASE_DB_URL` is an alternative.
+- Never commit `.env` or `db.env`.
 
 ### 3. Install dependencies
 
@@ -68,6 +72,45 @@ pip install -r requirements.txt
 ```bash
 python main.py
 ```
+
+## Local PostgreSQL Foundation
+
+Use this Compose database for local development. The bot now reads and writes durable state through PostgreSQL; town layouts remain file-based.
+
+1. Run `Copy-Item db.env.example db.env` and replace the example password. If host port 5432 is unavailable, set `POSTGRES_PORT=55435` (or another free port) in `db.env`.
+2. Start PostgreSQL with `docker compose --env-file db.env up -d db`.
+3. Add a matching `DATABASE_URL` to the bot's `.env`, for example `postgresql://scatterbot:YOUR_PASSWORD@127.0.0.1:55435/scatterbot` when using port 55435. Using the IPv4 loopback address avoids slow IPv6 fallback on some Windows Docker setups.
+4. Apply the schema with `python db.py` after installing the project's requirements.
+
+Use the explicit `--env-file db.env` option for Compose commands. It keeps Compose from parsing the bot's `.env`, which may contain settings intended only for the Python process.
+
+### Backfill JSON State
+
+The backfill command validates and summarizes the local JSON files by default. It does not write to PostgreSQL unless `--apply` is passed. Town layouts remain JSON files and are excluded from PostgreSQL.
+
+```bash
+python scripts/migrate_json_to_postgres.py
+python scripts/migrate_json_to_postgres.py --apply
+```
+
+Set `DATABASE_URL` in the bot's `.env` before applying. The apply command runs pending schema migrations and imports current points, XP/stats, pearl debt, reset state, and dated backups in one transaction. It excludes town layouts. It refuses to write if the target already contains bot state. Re-running against the exact same source reports that the import is already complete; changed source files require review rather than an automatic overwrite. The original JSON files are never modified.
+
+## PebbleHost and DigitalOcean Production
+
+Run the one-time backfill from a trusted computer that has the production JSON files. It does not need to run on PebbleHost. Pause the bot, download `points.json`, `xp.json`, `pearldebt.json`, `reset_state.json`, and `backups/` from the PebbleHost server, then place them together in a protected directory. Do not include town layouts; they remain on PebbleHost as files.
+
+In the DigitalOcean database control panel, copy the PostgreSQL connection string with TLS enabled. Add the migration computer's public IP as a temporary trusted source. Store the connection string in the local, ignored `.env` as `DATABASE_URL`; never commit it or share it in chat. Then run from the repository using the production data directory:
+
+```powershell
+python scripts\migrate_json_to_postgres.py --root "C:\path\to\production-data"
+python scripts\migrate_json_to_postgres.py --root "C:\path\to\production-data" --apply
+```
+
+Review the report before `--apply`. The importer runs schema migrations and imports the current state and anonymous historical snapshots. Keep the bot paused until it completes and the counts have been checked.
+
+For runtime, set `DATABASE_URL` in PebbleHost's server environment/startup variables to the same DigitalOcean connection string, then deploy this version of the bot. Startup applies pending migrations and refuses to continue unless the initial backfill marker exists. Add PebbleHost's stable outbound IPv4 address to the DigitalOcean database's trusted sources, and confirm PebbleHost permits outbound TCP to the database port. If PebbleHost cannot provide a stable egress IP, contact its support before opening database access broadly. DigitalOcean's default `sslmode=require` encrypts traffic; use `verify-full` with the appropriate CA configuration when available.
+
+DigitalOcean guidance: [connection details and TLS](https://docs.digitalocean.com/products/databases/postgresql/how-to/connect/) and [trusted sources/firewalls](https://docs.digitalocean.com/products/databases/postgresql/how-to/secure/).
 
 ## Supabase Backup Setup (Read-Only Dashboard)
 
@@ -119,8 +162,9 @@ with psycopg.connect(dsn) as conn:
 
 ### 5. Ongoing backup behavior
 
-- Local JSON backups remain the source-of-truth (`backups/YYYY-MM-DD.json`).
-- If `SUPABASE_DB_POOLER_URL` is set, `backup_points()` mirrors each daily backup to Supabase.
+- PostgreSQL is the source-of-truth for daily snapshots; `backups/YYYY-MM-DD.json` files are retained as local secondary copies.
+- Database snapshots contain only `x`, `y`, and `color` for each point; contributor IDs are not written to historical database backups.
+- If `SUPABASE_DB_POOLER_URL` or `SUPABASE_DB_URL` is set, `backup_points()` mirrors each anonymous daily snapshot to Supabase for dashboard reads.
 - Non-canonical village keys are rejected during backup creation.
 
 ## Bot Commands

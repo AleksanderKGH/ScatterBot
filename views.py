@@ -6,8 +6,7 @@ Contains interactive components like buttons, modals, and confirmation dialogs.
 import discord
 from discord import ui, Interaction
 from utils import get_point_data, get_point_user
-from data import load_data, save_data
-import xp
+from data import remove_point_and_adjust_xp
 
 
 class ConfirmYesterdayView(discord.ui.View):
@@ -81,7 +80,6 @@ class UndoPointView(ui.View):
         self.is_admin = is_admin
         self.page = 0
         self.items_per_page = 5
-        self.selected_index = None
         self.update_buttons()
 
     def get_embed(self):
@@ -154,8 +152,8 @@ class UndoPointView(ui.View):
                 await interaction.response.send_message("❌ You didn't start this action.", ephemeral=True)
                 return
             
-            self.selected_index = self.points_with_indices[index][0]
             point = self.points_with_indices[index][1]
+            point_id = point.get("_point_id")
             x, y, color = get_point_data(point)
             
             # Confirm deletion
@@ -166,18 +164,17 @@ class UndoPointView(ui.View):
                     await confirm_interaction.response.send_message("❌ You didn't start this action.", ephemeral=True)
                     return
                 
-                data = load_data()
-                if self.village in data and self.selected_index < len(data[self.village]):
-                    removed_point = data[self.village].pop(self.selected_index)
-                    save_data(data)
-                    
+                result = (
+                    remove_point_and_adjust_xp(point_id)
+                    if point_id is not None
+                    else None
+                )
+                if result:
+                    removed_point, new_xp = result
+
                     # Deduct XP from the point owner
                     point_owner = get_point_user(removed_point)
                     if point_owner:
-                        new_xp = xp.subtract_xp(point_owner, 1)
-                        _, _, removed_color = get_point_data(removed_point)
-                        xp.add_stat(point_owner, "points_added", -1)
-                        xp.add_stat(point_owner, f"color_{removed_color.lower()}", -1)
                         xp_msg = f" (-1 XP for <@{point_owner}>, now at {new_xp})"
                     else:
                         xp_msg = ""

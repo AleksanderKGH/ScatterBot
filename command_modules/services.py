@@ -34,11 +34,20 @@ async def send_milestone_message(client, user_id: int, milestone_type: str, valu
     await channel.send(embed=embed)
 
 
-def clear_all_points(load_data_fn, save_data_fn, backup_points_fn, get_point_user_fn, xp_module):
+def clear_all_points(
+    load_data_fn,
+    save_data_fn,
+    backup_points_fn,
+    get_point_user_fn,
+    xp_module,
+    clear_points_fn=None,
+    reset_date=None,
+):
     current_data = load_data_fn()
     backup_points_fn(current_data)
 
     goats = []
+    goat_user_ids = []
     total_points = 0
     contributors = set()
     villages_mapped = 0
@@ -57,7 +66,7 @@ def clear_all_points(load_data_fn, save_data_fn, backup_points_fn, get_point_use
 
         for user_id, count in user_counts.items():
             if count >= 45:
-                xp_module.add_stat(user_id, "goat_points", 1)
+                goat_user_ids.append(user_id)
                 is_incognito = xp_module.get_user_stat(user_id, "incognito") == 1
                 if not is_incognito:
                     goats.append((user_id, count, village))
@@ -68,8 +77,12 @@ def clear_all_points(load_data_fn, save_data_fn, backup_points_fn, get_point_use
         "villages": villages_mapped
     }
 
-    for village in list(current_data.keys()):
-        current_data[village] = []
-
-    save_data_fn(current_data)
+    if clear_points_fn:
+        current_data = clear_points_fn(goat_user_ids, reset_date)
+    else:
+        for user_id in goat_user_ids:
+            xp_module.add_stat(user_id, "goat_points", 1)
+        for village in list(current_data.keys()):
+            current_data[village] = []
+        save_data_fn(current_data)
     return current_data, goats, daily_stats

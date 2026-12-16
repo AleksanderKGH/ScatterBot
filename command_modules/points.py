@@ -1,7 +1,6 @@
 #points.py
 import discord
 import config
-import xp
 
 #inder here
 import asyncio
@@ -16,7 +15,7 @@ import sys
 #inder end
 
 from typing import Optional, List
-from data import load_data, save_data
+from data import DuplicatePointError, add_point_and_award, load_data
 from utils import get_point_data, get_point_user
 from views import ConfirmYesterdayView, UndoPointView
 from collections import defaultdict
@@ -131,10 +130,21 @@ async def handle_point(interaction: discord.Interaction, x: float, y: float, col
     # APPLY POINT
     # ─────────────────────────────────────────
     new_point = create_point(x, y, color, user_id=interaction.user.id)
-    current_data[village].append(new_point)
+    try:
+        old_xp, new_xp, old_color_count, new_color_count, is_incognito = add_point_and_award(
+            village,
+            new_point,
+            interaction.user.id,
+        )
+    except DuplicatePointError:
+        await interaction.response.send_message(
+            f"🚫 That point already exists in '{village}' with the same color.",
+            ephemeral=True,
+        )
+        return
 
-    save_data(current_data)
-    set_cached_data(refresh_data_cache())
+    current_data = refresh_data_cache()
+    set_cached_data(current_data)
 
     NEW_PEARL[village] = True
     NEW_COLOR[(village, color.lower())] = True
@@ -146,18 +156,6 @@ async def handle_point(interaction: discord.Interaction, x: float, y: float, col
     for key in list(COOK_CACHE.keys()):
         if key[0] == village:
             del COOK_CACHE[key]
-
-    # ─────────────────────────────────────────
-    # XP SYSTEM
-    # ─────────────────────────────────────────
-    old_xp = xp.get_user_xp(interaction.user.id)
-    new_xp = xp.add_xp(interaction.user.id, 1)
-
-    color_key = f"color_{color.lower()}"
-    old_color_count = xp.get_user_stat(interaction.user.id, color_key)
-    new_color_count = xp.add_stat(interaction.user.id, color_key, 1)
-
-    is_incognito = xp.get_user_stat(interaction.user.id, "incognito") == 1
 
     if not is_incognito:
         xp_milestone = check_milestone(old_xp, new_xp)

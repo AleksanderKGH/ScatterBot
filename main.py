@@ -1,11 +1,17 @@
+import importlib
 import discord
-import json
-import os
 from datetime import datetime
 from discord.ext import tasks
+import db
 from config import TOKEN, LOG_CHANNEL_ID, GUILD_ID, PLOT_CHANNEL_ID, POINT_CHANNEL_ID
-from commands import register_commands, clear_all_points
 from command_modules.pearldebt.ledger import snapshot_pearldebt_before_reset
+
+db.apply_migrations()
+db.require_initial_backfill()
+
+commands_module = importlib.import_module("commands")
+register_commands = commands_module.register_commands
+clear_all_points = commands_module.clear_all_points
 
 intents = discord.Intents.default()
 intents.guilds = True
@@ -13,24 +19,15 @@ intents.members = True
 client = discord.Client(intents=intents)
 tree = discord.app_commands.CommandTree(client)
 
-RESET_STATE_FILE = "reset_state.json"
 last_reset_date = None
 
 
 def load_last_reset_date():
-    if not os.path.exists(RESET_STATE_FILE):
-        return None
-    try:
-        with open(RESET_STATE_FILE, "r") as f:
-            payload = json.load(f)
-            return payload.get("last_reset_date")
-    except (json.JSONDecodeError, OSError):
-        return None
+    return db.get_last_reset_date()
 
 
 def save_last_reset_date(date_str: str):
-    with open(RESET_STATE_FILE, "w") as f:
-        json.dump({"last_reset_date": date_str}, f, indent=2)
+    db.set_last_reset_date(date_str)
 
 
 async def send_reset_messages(goats, daily_stats):
@@ -117,10 +114,9 @@ async def reset_loop():
     if last_reset_date == today:
         return
     snapshot_pearldebt_before_reset()
-    _, goats, daily_stats = clear_all_points()
-    await send_reset_messages(goats, daily_stats)
+    _, goats, daily_stats = clear_all_points(reset_date=today)
     last_reset_date = today
-    save_last_reset_date(today)
+    await send_reset_messages(goats, daily_stats)
 
 
 

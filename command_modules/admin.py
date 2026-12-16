@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -22,6 +23,13 @@ async def handle_json_export(interaction: discord.Interaction, deps: dict):
         return
 
     data = load_data()
+    data = {
+        village: [
+            {key: value for key, value in point.items() if key != "_point_id"}
+            for point in points
+        ]
+        for village, points in data.items()
+    }
 
     villages = list(data.keys())
 
@@ -282,12 +290,15 @@ async def handle_noob(interaction: discord.Interaction):
 async def handle_xp(interaction: discord.Interaction, user: discord.User | None):
     target_user = user or interaction.user
 
-    rank, user_xp = xp.get_user_rank(target_user.id)
-    goat_points = xp.get_user_stat(target_user.id, "goat_points")
+    rank, user_xp, user_stats = await asyncio.to_thread(
+        xp.get_user_summary,
+        target_user.id,
+    )
+    goat_points = user_stats.get("goat_points", 0)
     color_lines = []
     for color_name in config.COLOR_OPTIONS:
         color_key = color_name.lower()
-        color_count = xp.get_user_stat(target_user.id, f"color_{color_key}")
+        color_count = user_stats.get(f"color_{color_key}", 0)
         color_lines.append(f"{color_name}: `{color_count}`")
 
     embed = discord.Embed(
@@ -314,12 +325,7 @@ async def handle_leaderboard(interaction: discord.Interaction, limit: int):
         await interaction.response.send_message("❌ Limit must be between 1 and 25.", ephemeral=True)
         return
 
-    top_users = xp.get_leaderboard(limit * 3)
-    top_users = [
-        (user_id, user_xp)
-        for user_id, user_xp in top_users
-        if xp.get_user_stat(user_id, "incognito") != 1
-    ][:limit]
+    top_users = await asyncio.to_thread(xp.get_public_leaderboard, limit)
 
     if not top_users:
         await interaction.response.send_message("📊 No one has earned XP yet!", ephemeral=True)
@@ -338,7 +344,10 @@ async def handle_leaderboard(interaction: discord.Interaction, limit: int):
 
     embed.description = "\n".join(leaderboard_text)
 
-    requester_rank, requester_xp = xp.get_user_rank(interaction.user.id)
+    requester_rank, requester_xp = await asyncio.to_thread(
+        xp.get_user_rank,
+        interaction.user.id,
+    )
     if requester_rank and requester_rank > limit:
         embed.set_footer(text=f"Your rank: #{requester_rank} with {requester_xp} XP")
 
