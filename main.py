@@ -7,7 +7,9 @@ from config import TOKEN, LOG_CHANNEL_ID, GUILD_ID, PLOT_CHANNEL_ID, POINT_CHANN
 from command_modules.pearldebt.ledger import snapshot_pearldebt_before_reset
 # sanity check for database connection and migrations
 import urllib.request
-print("Outbound IP:", urllib.request.urlopen("https://ipify.org").read().decode("utf8"))
+ip = urllib.request.urlopen('https://ipify.org').read().decode('utf8')
+print(f'Outbound IP: {ip}')
+
 
 
 db.apply_migrations()
